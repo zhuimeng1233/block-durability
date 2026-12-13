@@ -1,8 +1,15 @@
 package top.dreamfall.blockdurability;
 
+import com.tacz.guns.api.TimelessAPI;
 import com.tacz.guns.api.event.server.AmmoHitBlockEvent;
 import com.tacz.guns.entity.EntityKineticBullet;
+import com.tacz.guns.resource.index.CommonGunIndex;
+import com.tacz.guns.resource.pojo.data.gun.BulletData;
+import com.tacz.guns.resource.pojo.data.gun.ExplosionData;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -14,8 +21,17 @@ import java.util.Optional;
 
 /**
  * 监听 TaCZ 子弹命中事件（仅在 TaCZ 存在时注册）。
+ * 1. 跳弹（白名单制，默认仅炼药锅）：满足掠射角、衰减后伤害 >= minDamage 且速度 >= minSpeedMps 时保活原子弹并镜面反射。
+ * 2. 方块耐久与穿透：击碎破坏白名单方块后通过保活原子弹（取消事件 + 位置预回退 + 伤害与速度衰减）连续穿透后续方块。
  */
 public class TaczHitHandler {
+
+    private static final String NBT_PENETRATION_COUNT = "bd_penetration_count";
+    private static final String NBT_RICOCHET_COUNT = "bd_ricochet_count";
+    private static final String NBT_SHOT_DAMAGE_MULT = "bd_shot_damage_mult";
+
+    /** 极端配置下的防死循环硬熔断上限（正常 30% 衰减下远早于此值停止） */
+    private static final int SAFETY_MAX_RICOCHETS = 32;
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onAmmoHitBlock(AmmoHitBlockEvent event) {
@@ -29,14 +45,22 @@ public class TaczHitHandler {
 
         BlockPos pos = event.getHitResult().getBlockPos();
         BlockState state = event.getState();
-
-        // 不在白名单 → 什么都不做，TACZ 原逻辑照常
-        if (!BlockHPManager.isBreakable(state)) return;
-
         EntityKineticBullet bullet = event.getAmmo();
         Vec3 hitVec = event.getHitResult().getLocation();
 
-        // --- 计算单发直接命中伤害 ---
+        // --- 1. 跳弹判定（优先于破坏白名单检查：允许非破坏白名单硬方块如炼药锅触发跳弹） ---
+        if (bullet != null
+                && BlockHPConfig.RICOCHET_ENABLED.get()
+                && BlockHPManager.isRicochetBlock(state)) {
+            if (tryRicochetBullet(serverLevel, event, bullet, pos, hitVec)) {
+                return;
+            }
+        }
+
+        // 不在破坏白名单 → 什么都不做，TACZ 原逻辑照常（同时天然终止穿透）
+        if (!BlockHPManager.isBreakable(state)) return;
+
+        // --- 2. 计算单发直接命中伤害 ---
         float damage;
         if (BlockHPConfig.USE_BULLET_DAMAGE.get() && bullet != null) {
             damage = bullet.getDamage(hitVec)
@@ -46,17 +70,191 @@ public class TaczHitHandler {
         }
         if (!Float.isFinite(damage) || damage <= 0) return;
 
-        // --- 造成伤害 ---
+        // 在扣血前记录方块当前剩余 HP，用于计算击碎后的溢出伤害
+        float hpBefore = BlockHPManager.getCurrentHP(level, pos, state);
+
+        // --- 3. 造成伤害 ---
         Optional<Float> remaining = BlockHPManager.damageBlock(level, pos, state, damage);
 
         if (remaining.isEmpty()) {
             BlockDurability.LOGGER.info("Block broken by bullet: {} at {} with dmg {}", state.getBlock(), pos, damage);
             BlockHPEventHandler.spawnBreakEffects(serverLevel, pos, state);
+
+            // 尝试保活原子弹继续穿透后续方块
+            if (bullet != null && BlockHPConfig.PENETRATION_ENABLED.get()) {
+                tryKeepBulletAliveForPenetration(event, bullet, hitVec, damage, hpBefore);
+            }
         } else if (remaining.get() > 0) {
             float maxHP = BlockHPManager.getMaxHP(state);
             float ratio = maxHP > 0 ? (1f - (remaining.get() / maxHP)) : 0f;
             BlockDurability.LOGGER.debug("Block hit: {} at {}, dealt dmg: {}, HP: {}/{}", state.getBlock(), pos, damage, remaining.get(), maxHP);
             BlockHPEventHandler.spawnHitEffects(serverLevel, pos, state, hitVec, ratio);
         }
+    }
+
+    /**
+     * 尝试触发跳弹：仅对跳弹白名单中的方块生效，按掠射角、衰减后伤害与速度（m/s）判定。
+     * @return true 表示成功跳弹（已取消事件保活原子弹）；false 表示未满足条件，按正常命中结算。
+     */
+    private static boolean tryRicochetBullet(ServerLevel serverLevel,
+                                             AmmoHitBlockEvent event,
+                                             EntityKineticBullet bullet,
+                                             BlockPos pos,
+                                             Vec3 hitVec) {
+        CompoundTag tag = bullet.getPersistentData();
+        int ricochetCount = tag.getInt(NBT_RICOCHET_COUNT);
+        if (ricochetCount >= SAFETY_MAX_RICOCHETS) return false;
+
+        BulletInfo info = inspectBulletInfo(bullet);
+        if (info.isExplosive()) return false;
+
+        Vec3 vel = bullet.getDeltaMovement();
+        double speedBlocksPerTick = vel.length();
+        if (!Double.isFinite(speedBlocksPerTick) || speedBlocksPerTick < 1.0E-4) return false;
+
+        Direction face = event.getHitResult().getDirection();
+        Vec3 normal = new Vec3(face.getStepX(), face.getStepY(), face.getStepZ());
+        Vec3 dir = vel.scale(1.0 / speedBlocksPerTick);
+
+        // 必须朝向表面飞行（dir · normal < 0）
+        double dot = dir.dot(normal);
+        if (dot >= -1.0E-4) return false;
+
+        // 掠射角（子弹方向与墙面夹角）：sin(angle) = |dir · normal|
+        double sinAngle = Math.clamp(Math.abs(dot), 0.0, 1.0);
+        double grazingAngleDeg = Math.toDegrees(Math.asin(sinAngle));
+        double maxAngleDeg = BlockHPConfig.RICOCHET_MAX_ANGLE_DEGREES.get();
+        if (grazingAngleDeg > maxAngleDeg) return false;
+
+        // 计算衰减后的速度（m/s = blocks/tick * 20）与伤害
+        double velRetention = BlockHPConfig.RICOCHET_VELOCITY_RETENTION.get();
+        double nextSpeedBlocksPerTick = speedBlocksPerTick * velRetention;
+        double nextSpeedMps = nextSpeedBlocksPerTick * 20.0;
+        if (nextSpeedMps < BlockHPConfig.RICOCHET_MIN_SPEED_MPS.get()) return false;
+
+        float damageRetention = BlockHPConfig.RICOCHET_DAMAGE_RETENTION.get().floatValue();
+        float currentEntityDamage = bullet.getDamage(hitVec);
+        float nextDamage = currentEntityDamage * damageRetention;
+        if (!Float.isFinite(nextDamage) || nextDamage < BlockHPConfig.RICOCHET_MIN_DAMAGE.get().floatValue()) {
+            return false;
+        }
+
+        // 镜面反射：r = d - 2(d · n)n
+        Vec3 reflectedDir = dir.subtract(normal.scale(2.0 * dot)).normalize();
+
+        // 叠加轻微随机散射（同时保证反射方向仍指向墙外）
+        double spreadDeg = BlockHPConfig.RICOCHET_SPREAD_DEGREES.get();
+        if (spreadDeg > 0.0) {
+            double spreadRad = Math.toRadians(spreadDeg);
+            double rx = (serverLevel.random.nextDouble() * 2.0 - 1.0) * spreadRad;
+            double ry = (serverLevel.random.nextDouble() * 2.0 - 1.0) * spreadRad;
+            double rz = (serverLevel.random.nextDouble() * 2.0 - 1.0) * spreadRad;
+            Vec3 scattered = reflectedDir.add(rx, ry, rz);
+            if (scattered.lengthSqr() > 1.0E-6) {
+                Vec3 candidate = scattered.normalize();
+                if (candidate.dot(normal) > 0.05) {
+                    reflectedDir = candidate;
+                }
+            }
+        }
+
+        Vec3 nextVel = reflectedDir.scale(nextSpeedBlocksPerTick);
+
+        float prevMult = tag.contains(NBT_SHOT_DAMAGE_MULT)
+                ? tag.getFloat(NBT_SHOT_DAMAGE_MULT)
+                : 1.0f;
+        float newMult = prevMult * damageRetention;
+        if (!Float.isFinite(newMult) || newMult <= 0.001f) return false;
+
+        // 推离墙面 0.05 格后再预回退 nextVel，使本 tick 结束时子弹稳稳弹离表面
+        Vec3 resumePos = hitVec.add(normal.scale(0.05));
+        bullet.setShotDamageMultiplier(newMult);
+        bullet.setDeltaMovement(nextVel);
+        bullet.setPos(resumePos.subtract(nextVel));
+
+        tag.putInt(NBT_RICOCHET_COUNT, ricochetCount + 1);
+        tag.putFloat(NBT_SHOT_DAMAGE_MULT, newMult);
+
+        event.setCanceled(true);
+        BlockHPEventHandler.spawnRicochetEffects(serverLevel, pos, hitVec);
+
+        BlockDurability.LOGGER.debug(
+                "Bullet ricocheted #{}: angle={} deg, nextDmg={}, nextSpeed={} m/s",
+                ricochetCount + 1, String.format("%.1f", grazingAngleDeg), nextDamage, String.format("%.1f", nextSpeedMps)
+        );
+        return true;
+    }
+
+    /**
+     * 通过取消 AmmoHitBlockEvent 保活原子弹，使其在不销毁的前提下衰减伤害与速度并继续飞行。
+     */
+    private static void tryKeepBulletAliveForPenetration(AmmoHitBlockEvent event,
+                                                         EntityKineticBullet bullet,
+                                                         Vec3 hitVec,
+                                                         float dealtBlockDamage,
+                                                         float blockHpBefore) {
+        CompoundTag tag = bullet.getPersistentData();
+        int penetratedCount = tag.getInt(NBT_PENETRATION_COUNT);
+        int maxBlocks = BlockHPConfig.PENETRATION_MAX_BLOCKS.get();
+        if (penetratedCount >= maxBlocks) return;
+
+        float damageRetention = BlockHPConfig.PENETRATION_DAMAGE_RETENTION.get().floatValue();
+        float minOverflow = BlockHPConfig.PENETRATION_MIN_OVERFLOW_DAMAGE.get().floatValue();
+        float overflowBlockDamage = (dealtBlockDamage - blockHpBefore) * damageRetention;
+        if (!Float.isFinite(overflowBlockDamage) || overflowBlockDamage < minOverflow) return;
+
+        BulletInfo info = inspectBulletInfo(bullet);
+        if (info.isExplosive()) return;
+        if (info.bulletAmount() > 1 && !BlockHPConfig.PENETRATION_ALLOW_SHOTGUN.get()) return;
+
+        Vec3 vel = bullet.getDeltaMovement();
+        if (vel.lengthSqr() < 1.0E-6) return;
+
+        float prevMult = tag.contains(NBT_SHOT_DAMAGE_MULT)
+                ? tag.getFloat(NBT_SHOT_DAMAGE_MULT)
+                : 1.0f;
+        float ratio = Math.clamp(overflowBlockDamage / dealtBlockDamage, 0.0f, 1.0f);
+        float newMult = prevMult * ratio;
+        if (!Float.isFinite(newMult) || newMult <= 0.001f) return;
+
+        double velRetention = BlockHPConfig.PENETRATION_VELOCITY_RETENTION.get();
+        Vec3 nextVel = vel.scale(velRetention);
+        if (nextVel.lengthSqr() < 1.0E-6) return;
+
+        Vec3 dir = vel.normalize();
+        Vec3 resumePos = hitVec.add(dir.scale(0.01));
+
+        bullet.setShotDamageMultiplier(newMult);
+        bullet.setDeltaMovement(nextVel);
+        bullet.setPos(resumePos.subtract(nextVel));
+
+        tag.putInt(NBT_PENETRATION_COUNT, penetratedCount + 1);
+        tag.putFloat(NBT_SHOT_DAMAGE_MULT, newMult);
+
+        event.setCanceled(true);
+
+        BlockDurability.LOGGER.debug(
+                "Bullet kept alive for penetration #{}: overflowDmg={}, mult={} -> {}",
+                penetratedCount + 1, overflowBlockDamage, prevMult, newMult
+        );
+    }
+
+    private record BulletInfo(boolean isExplosive, int bulletAmount) {}
+
+    private static BulletInfo inspectBulletInfo(EntityKineticBullet bullet) {
+        ResourceLocation gunId = bullet.getGunId();
+        if (gunId != null) {
+            Optional<CommonGunIndex> gunIndexOpt = TimelessAPI.getCommonGunIndex(gunId);
+            if (gunIndexOpt.isPresent()) {
+                BulletData bulletData = gunIndexOpt.get().getBulletData();
+                if (bulletData != null) {
+                    ExplosionData explosionData = bulletData.getExplosionData();
+                    boolean explosive = explosionData != null && explosionData.isExplode();
+                    int amount = Math.max(1, bulletData.getBulletAmount());
+                    return new BulletInfo(explosive, amount);
+                }
+            }
+        }
+        return new BulletInfo(false, 1);
     }
 }

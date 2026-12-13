@@ -1,6 +1,5 @@
 package top.dreamfall.blockdurability.client.gui;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -17,15 +16,18 @@ import net.minecraft.world.level.block.Blocks;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 /**
- * 仿 Advanced XRay 风格的全局方块检索与添加弹窗。
+ * 仿 Advanced XRay 风格的全局方块检索与添加弹窗（同时支持破坏白名单与跳弹白名单）。
  */
 public class AddBlockScreen extends Screen {
 
     public record BlockItemInfo(Block block, String id, String name, ItemStack stack) {}
 
-    private final BlockDurabilityScreen parentScreen;
+    private final Screen parentScreen;
+    private final String headerTitle;
+    private final Consumer<String> onSelectCallback;
     private final List<BlockItemInfo> allBlocks = new ArrayList<>();
     private final List<BlockItemInfo> filteredBlocks = new ArrayList<>();
 
@@ -34,8 +36,14 @@ public class AddBlockScreen extends Screen {
     private static final int ITEM_ROW_HEIGHT = 26;
 
     public AddBlockScreen(BlockDurabilityScreen parentScreen) {
-        super(Component.literal("选择要添加的方块"));
+        this(parentScreen, "选择要添加的方块", parentScreen::addBlockEntry);
+    }
+
+    public AddBlockScreen(Screen parentScreen, String headerTitle, Consumer<String> onSelectCallback) {
+        super(Component.literal(headerTitle));
         this.parentScreen = parentScreen;
+        this.headerTitle = headerTitle;
+        this.onSelectCallback = onSelectCallback;
         buildBlockDatabase();
     }
 
@@ -72,8 +80,8 @@ public class AddBlockScreen extends Screen {
     protected void init() {
         this.clearWidgets();
 
-        int winWidth = Math.min(320, this.width - 40);
-        int winHeight = Math.min(260, this.height - 40);
+        int winWidth = Math.min(340, this.width - 40);
+        int winHeight = Math.min(270, this.height - 40);
         int winX = (this.width - winWidth) / 2;
         int winY = (this.height - winHeight) / 2;
 
@@ -96,26 +104,20 @@ public class AddBlockScreen extends Screen {
 
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        // 1. 只渲染底层磨砂背景，绝不在末尾重复触发背景模糊
         super.renderBackground(guiGraphics, mouseX, mouseY, partialTick);
 
-        int winWidth = Math.min(320, this.width - 40);
-        int winHeight = Math.min(260, this.height - 40);
+        int winWidth = Math.min(340, this.width - 40);
+        int winHeight = Math.min(270, this.height - 40);
         int winX = (this.width - winWidth) / 2;
         int winY = (this.height - winHeight) / 2;
 
-        // 仿 XRay 的精致边框和黑色容器
         guiGraphics.fill(winX - 2, winY - 2, winX + winWidth + 2, winY + winHeight + 2, 0xFF444444);
         guiGraphics.fill(winX - 1, winY - 1, winX + winWidth + 1, winY + winHeight + 1, 0xFFB0B0B0);
         guiGraphics.fill(winX, winY, winX + winWidth, winY + winHeight, 0xFF141414);
 
-        // 顶栏标题（高对比度，开启阴影）
-        guiGraphics.drawString(this.font, "§l选择要添加的方块 (" + filteredBlocks.size() + ")", winX + 10, winY + 8, 0xFFFFFF, true);
-
-        // 分割线
+        guiGraphics.drawString(this.font, "§l" + headerTitle + " (" + filteredBlocks.size() + ")", winX + 10, winY + 8, 0xFFFFFF, true);
         guiGraphics.fill(winX + 8, winY + 22, winX + winWidth - 8, winY + 23, 0xFF333333);
 
-        // 列表剪裁区域
         int listTop = winY + 25;
         int listBottom = winY + winHeight - 32;
         int listHeight = listBottom - listTop;
@@ -144,19 +146,16 @@ public class AddBlockScreen extends Screen {
                 guiGraphics.fill(winX + 6, rowY, winX + winWidth - 14, rowY + ITEM_ROW_HEIGHT, 0x2AFFFFFF);
             }
 
-            // 渲染方块物品图标
             if (!info.stack.isEmpty()) {
                 guiGraphics.renderItem(info.stack, winX + 8, rowY + 5);
             }
 
-            // 渲染方块中文名称与 ID（开启阴影，清晰分层）
             guiGraphics.drawString(this.font, info.name, winX + 30, rowY + 4, isHovered ? 0xFFFFAA : 0xFFFFFF, true);
             guiGraphics.drawString(this.font, info.id, winX + 30, rowY + 14, 0xFFAAAAAA, true);
         }
 
         guiGraphics.disableScissor();
 
-        // 滚动条
         if (totalHeight > listHeight) {
             int scrollbarX = winX + winWidth - 10;
             guiGraphics.fill(scrollbarX, listTop, scrollbarX + 4, listBottom, 0xFF222222);
@@ -166,7 +165,6 @@ public class AddBlockScreen extends Screen {
             guiGraphics.fill(scrollbarX, thumbY, scrollbarX + 4, thumbY + thumbHeight, 0xFF888888);
         }
 
-        // 渲染输入框和取消按钮，不再使用 super.render() 避免二次模糊
         for (net.minecraft.client.gui.components.Renderable renderable : this.renderables) {
             renderable.render(guiGraphics, mouseX, mouseY, partialTick);
         }
@@ -174,8 +172,8 @@ public class AddBlockScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        int winWidth = Math.min(320, this.width - 40);
-        int winHeight = Math.min(260, this.height - 40);
+        int winWidth = Math.min(340, this.width - 40);
+        int winHeight = Math.min(270, this.height - 40);
         int winX = (this.width - winWidth) / 2;
         int winY = (this.height - winHeight) / 2;
 
@@ -187,7 +185,7 @@ public class AddBlockScreen extends Screen {
             int clickedIndex = (int) (mouseY - listTop + scrollOffset) / ITEM_ROW_HEIGHT;
             if (clickedIndex >= 0 && clickedIndex < filteredBlocks.size()) {
                 BlockItemInfo selected = filteredBlocks.get(clickedIndex);
-                parentScreen.addBlockEntry(selected.id);
+                onSelectCallback.accept(selected.id);
                 if (this.minecraft != null) {
                     this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
                     this.minecraft.setScreen(this.parentScreen);
@@ -202,8 +200,7 @@ public class AddBlockScreen extends Screen {
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (scrollY != 0) {
-            int winWidth = Math.min(320, this.width - 40);
-            int winHeight = Math.min(260, this.height - 40);
+            int winHeight = Math.min(270, this.height - 40);
             int listHeight = winHeight - 57;
             int totalHeight = filteredBlocks.size() * ITEM_ROW_HEIGHT;
             int maxScroll = Math.max(0, totalHeight - listHeight);

@@ -167,4 +167,52 @@ public class BlockHPTest {
             assertEquals(whitelist, cfg.get("whitelist.blockWhitelist"));
         }
     }
+
+    @Test
+    @DisplayName("v2.2 一次性旧配置迁移：强制开启 useBulletDamage、备份旧文件、防后续重复触发")
+    void testPreLoadMigrationBacksUpOnceAndForcesBulletDamage(@TempDir Path tempDir) throws Exception {
+        Path path = tempDir.resolve(BlockDurability.MOD_ID + "-common.toml");
+        Path backupPath = tempDir.resolve(BlockDurability.MOD_ID + "-common.toml" + BlockHPConfig.BACKUP_SUFFIX);
+
+        String legacyToml = """
+                [general]
+                enabled = true
+                useBulletDamage = false
+                healTimeoutSeconds = 120
+                """;
+        Files.writeString(path, legacyToml);
+
+        assertTrue(BlockHPConfig.migratePreLoadConfig(path));
+        assertTrue(Files.exists(backupPath));
+        assertEquals(legacyToml, Files.readString(backupPath));
+
+        try (CommentedFileConfig config = CommentedFileConfig.builder(path).sync().build()) {
+            config.load();
+            assertEquals(true, config.get("general.useBulletDamage"));
+            assertEquals(BlockHPConfig.CURRENT_CONFIG_VERSION, ((Number) config.get("general.configVersion")).intValue());
+
+            config.set("general.useBulletDamage", false);
+            config.save();
+        }
+
+        assertFalse(BlockHPConfig.migratePreLoadConfig(path));
+        assertEquals(legacyToml, Files.readString(backupPath));
+
+        try (CommentedFileConfig config = CommentedFileConfig.builder(path).sync().build()) {
+            config.load();
+            assertEquals(false, config.get("general.useBulletDamage"));
+            assertEquals(BlockHPConfig.CURRENT_CONFIG_VERSION, ((Number) config.get("general.configVersion")).intValue());
+        }
+    }
+
+    @Test
+    @DisplayName("全新安装（无配置文件）不触发迁移也不生成空备份")
+    void testFreshInstallSkipsMigration(@TempDir Path tempDir) {
+        Path path = tempDir.resolve(BlockDurability.MOD_ID + "-common.toml");
+        Path backupPath = tempDir.resolve(BlockDurability.MOD_ID + "-common.toml" + BlockHPConfig.BACKUP_SUFFIX);
+
+        assertFalse(BlockHPConfig.migratePreLoadConfig(path));
+        assertFalse(Files.exists(path));
+        assertFalse(Files.exists(backupPath));
+    }
 }

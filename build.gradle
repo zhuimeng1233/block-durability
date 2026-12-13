@@ -27,7 +27,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly "maven.modrinth:tacz-1.21.1:${tacz_version}"
+    compileOnly "maven.modrinth:timeless-and-classics-zero:${tacz_version}"
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

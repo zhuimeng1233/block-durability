@@ -4,6 +4,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ClipContext;
@@ -194,6 +195,26 @@ public class BlockHPEventHandler {
                     SoundSource.BLOCKS,
                     0.5F + damageRatio * 0.5F,
                     0.8F + level.random.nextFloat() * 0.4F);
+        }
+    }
+
+    public static void spawnRicochetEffects(ServerLevel level, BlockPos pos, Vec3 hitVec) {
+        if (BlockHPConfig.SPAWN_BREAK_PARTICLES.get()) {
+            level.sendParticles(
+                    ParticleTypes.CRIT,
+                    hitVec.x, hitVec.y, hitVec.z,
+                    8, 0.08, 0.08, 0.08, 0.35);
+            level.sendParticles(
+                    ParticleTypes.ELECTRIC_SPARK,
+                    hitVec.x, hitVec.y, hitVec.z,
+                    4, 0.05, 0.05, 0.05, 0.2);
+        }
+        if (BlockHPConfig.PLAY_BREAK_SOUND.get()) {
+            level.playSound(null, pos,
+                    SoundEvents.ANVIL_LAND,
+                    SoundSource.BLOCKS,
+                    1.8F,
+                    1.7F + level.random.nextFloat() * 0.35F);
         }
     }
 

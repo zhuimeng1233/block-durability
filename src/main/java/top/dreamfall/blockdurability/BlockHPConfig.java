@@ -13,12 +13,56 @@ import java.util.Arrays;
 import java.util.List;
 
 public class BlockHPConfig {
+    /**
+     * 配置文件结构版本标志词。
+     * v2.2.0 起设为 2：检测到旧配置文件缺少该标志或版本 < 2 时，仅执行一次自动备份并强制开启 general.useBulletDamage=true，
+     * 随后写入 configVersion = 2，防止后续每次启动重复备份或覆盖用户的手动修改。
+     */
+    public static final int CURRENT_CONFIG_VERSION = 2;
+    public static final String BACKUP_SUFFIX = ".pre-v2.2.bak";
+
     public static final ModConfigSpec SPEC;
     public static final Config CONFIG;
+
+    /**
+     * 全量配置快照，用于游戏内 GUI 一次性原子保存所有配置项。
+     */
+    public record ConfigSnapshot(
+            List<String> blockWhitelist,
+            List<String> ricochetWhitelist,
+            boolean enabled,
+            boolean useBulletDamage,
+            double damagePerHit,
+            double bulletDamageMultiplier,
+            int healTimeoutSeconds,
+            double hardnessMultiplier,
+            double minBlockHP,
+            boolean penetrationEnabled,
+            int penetrationMaxBlocks,
+            double penetrationDamageRetention,
+            double penetrationVelocityRetention,
+            double penetrationMinOverflowDamage,
+            boolean penetrationAllowShotgun,
+            boolean ricochetEnabled,
+            double ricochetMaxAngleDegrees,
+            double ricochetDamageRetention,
+            double ricochetVelocityRetention,
+            double ricochetMinDamage,
+            double ricochetMinSpeedMps,
+            double ricochetSpreadDegrees,
+            boolean explosionEnabled,
+            double explosionDamageMultiplier,
+            double explosionMaxRadius,
+            boolean handleVanillaExplosions,
+            boolean spawnBreakParticles,
+            boolean playBreakSound,
+            boolean dropItems
+    ) {}
 
     // ========================
     // 通用
     // ========================
+    public static ModConfigSpec.IntValue CONFIG_VERSION;
     public static ModConfigSpec.BooleanValue ENABLED;
     public static ModConfigSpec.DoubleValue DAMAGE_PER_HIT;
     public static ModConfigSpec.BooleanValue USE_BULLET_DAMAGE;
@@ -40,6 +84,28 @@ public class BlockHPConfig {
     // 可选的按方块 HP 覆盖
     // ========================
     public static ModConfigSpec.ConfigValue<List<? extends String>> BLOCK_HP_OVERRIDES;
+
+    // ========================
+    // 子弹穿透机制（打碎方块后保活原子弹继续飞行）
+    // ========================
+    public static ModConfigSpec.BooleanValue PENETRATION_ENABLED;
+    public static ModConfigSpec.IntValue PENETRATION_MAX_BLOCKS;
+    public static ModConfigSpec.DoubleValue PENETRATION_DAMAGE_RETENTION;
+    public static ModConfigSpec.DoubleValue PENETRATION_VELOCITY_RETENTION;
+    public static ModConfigSpec.DoubleValue PENETRATION_MIN_OVERFLOW_DAMAGE;
+    public static ModConfigSpec.BooleanValue PENETRATION_ALLOW_SHOTGUN;
+
+    // ========================
+    // 跳弹机制（白名单制：默认仅炼药锅可跳弹，按伤害与速度衰减终止）
+    // ========================
+    public static ModConfigSpec.BooleanValue RICOCHET_ENABLED;
+    public static ModConfigSpec.ConfigValue<List<? extends String>> RICOCHET_WHITELIST;
+    public static ModConfigSpec.DoubleValue RICOCHET_MAX_ANGLE_DEGREES;
+    public static ModConfigSpec.DoubleValue RICOCHET_DAMAGE_RETENTION;
+    public static ModConfigSpec.DoubleValue RICOCHET_VELOCITY_RETENTION;
+    public static ModConfigSpec.DoubleValue RICOCHET_MIN_DAMAGE;
+    public static ModConfigSpec.DoubleValue RICOCHET_MIN_SPEED_MPS;
+    public static ModConfigSpec.DoubleValue RICOCHET_SPREAD_DEGREES;
 
     // ========================
     // 爆炸耐久机制（TaCZ 爆炸、原版 TNT、苦力怕、模组爆炸）
@@ -65,6 +131,10 @@ public class BlockHPConfig {
 
     private static Config build(ModConfigSpec.Builder builder) {
         builder.translation("blockdurability.configuration.section.general").push("general");
+        CONFIG_VERSION = builder
+                .comment("Internal config migration marker (v2.2 = 2). Do not lower unless you want one-time v2.2 migration to re-run.")
+                .translation("blockdurability.configuration.general.configVersion")
+                .defineInRange("configVersion", CURRENT_CONFIG_VERSION, 1, 1000);
         ENABLED = builder
                 .comment("Enable the block durability system")
                 .translation("blockdurability.configuration.general.enabled")
@@ -74,9 +144,9 @@ public class BlockHPConfig {
                 .translation("blockdurability.configuration.general.damagePerHit")
                 .defineInRange("damagePerHit", 1.0, 0.1, 100.0);
         USE_BULLET_DAMAGE = builder
-                .comment("If true, use the bullet's entity damage * bulletDamageMultiplier as block damage")
+                .comment("If true, use the bullet's entity damage * bulletDamageMultiplier as block damage (default: true)")
                 .translation("blockdurability.configuration.general.useBulletDamage")
-                .define("useBulletDamage", false);
+                .define("useBulletDamage", true);
         BULLET_DAMAGE_MULTIPLIER = builder
                 .comment("Multiplier when useBulletDamage is true")
                 .translation("blockdurability.configuration.general.bulletDamageMultiplier")
@@ -84,7 +154,7 @@ public class BlockHPConfig {
         HEAL_TIMEOUT_SECONDS = builder
                 .comment("Seconds of inactivity before a damaged block heals and clears cracks (0 to disable auto-healing)")
                 .translation("blockdurability.configuration.general.healTimeoutSeconds")
-                .defineInRange("healTimeoutSeconds", 120, 0, 86400);
+                .defineInRange("healTimeoutSeconds", 180, 0, 86400);
         builder.pop();
 
         builder.translation("blockdurability.configuration.section.whitelist").push("whitelist");
@@ -102,32 +172,19 @@ public class BlockHPConfig {
                 .translation("blockdurability.configuration.whitelist.blockWhitelist")
                 .defineListAllowEmpty("blockWhitelist",
                         Arrays.asList(
-                                // === 玻璃（Common Tags，兼容所有模组） ===
                                 "tag:c:glass_blocks",
                                 "tag:c:glass_panes",
-                                // === 木板 ===
                                 "tag:minecraft:planks",
-                                // === 原木 ===
                                 "tag:minecraft:logs",
-                                // === 树叶 ===
                                 "tag:minecraft:leaves",
-                                // === 木门 ===
                                 "tag:minecraft:wooden_doors",
-                                // === 木活板门 ===
                                 "tag:minecraft:wooden_trapdoors",
-                                // === 木栅栏 ===
                                 "tag:minecraft:fences",
-                                // === 栅栏门 ===
                                 "tag:minecraft:fence_gates",
-                                // === 木楼梯 ===
                                 "tag:minecraft:wooden_stairs",
-                                // === 木半砖 ===
                                 "tag:minecraft:wooden_slabs",
-                                // === 木按钮 ===
                                 "tag:minecraft:wooden_buttons",
-                                // === 木压力板 ===
                                 "tag:minecraft:wooden_pressure_plates",
-                                // === 告示牌 ===
                                 "tag:minecraft:standing_signs",
                                 "tag:minecraft:wall_signs",
                                 "tag:minecraft:ceiling_hanging_signs",
@@ -167,6 +224,74 @@ public class BlockHPConfig {
                         BlockHPConfig::isValidHpOverride);
         builder.pop();
 
+        builder.translation("blockdurability.configuration.section.penetration").push("penetration");
+        PENETRATION_ENABLED = builder
+                .comment("Allow high-damage bullets to keep flying after breaking a block and penetrate additional blocks along their trajectory")
+                .translation("blockdurability.configuration.penetration.enabled")
+                .define("enabled", true);
+        PENETRATION_MAX_BLOCKS = builder
+                .comment("Maximum number of additional blocks a single bullet can penetrate after breaking the first block (default: 10)")
+                .translation("blockdurability.configuration.penetration.maxBlocks")
+                .defineInRange("maxBlocks", 10, 1, 32);
+        PENETRATION_DAMAGE_RETENTION = builder
+                .comment("Fraction of overflow damage retained after breaking a block (e.g. 0.7 = 70% retained)")
+                .translation("blockdurability.configuration.penetration.damageRetention")
+                .defineInRange("damageRetention", 0.7, 0.05, 1.0);
+        PENETRATION_VELOCITY_RETENTION = builder
+                .comment("Fraction of bullet velocity retained after breaking a block (e.g. 0.85 = 85% speed)")
+                .translation("blockdurability.configuration.penetration.velocityRetention")
+                .defineInRange("velocityRetention", 0.85, 0.1, 1.0);
+        PENETRATION_MIN_OVERFLOW_DAMAGE = builder
+                .comment("Minimum remaining block damage required for a bullet to continue penetrating")
+                .translation("blockdurability.configuration.penetration.minOverflowDamage")
+                .defineInRange("minOverflowDamage", 0.5, 0.0, 100.0);
+        PENETRATION_ALLOW_SHOTGUN = builder
+                .comment("Whether multi-pellet shotgun rounds (bulletAmount > 1) are allowed to penetrate blocks")
+                .translation("blockdurability.configuration.penetration.allowShotgun")
+                .define("allowShotgun", false);
+        builder.pop();
+
+        builder.translation("blockdurability.configuration.section.ricochet").push("ricochet");
+        RICOCHET_ENABLED = builder
+                .comment("Enable bullet ricochet on whitelisted blocks (blocks not in ricochetWhitelist will never ricochet)")
+                .translation("blockdurability.configuration.ricochet.enabled")
+                .define("enabled", true);
+        RICOCHET_WHITELIST = builder
+                .comment(
+                        "Ricochet whitelist: only blocks matching these patterns can deflect bullets.",
+                        "Supports the same formats as blockWhitelist: 'tag:namespace:path', 'modid:block_id', 'modid:*pattern*'.",
+                        "Default only includes cauldrons (tag:minecraft:cauldrons)."
+                )
+                .translation("blockdurability.configuration.ricochet.ricochetWhitelist")
+                .defineListAllowEmpty("ricochetWhitelist",
+                        Arrays.asList("tag:minecraft:cauldrons"),
+                        BlockHPConfig::isValidWhitelistEntry);
+        RICOCHET_MAX_ANGLE_DEGREES = builder
+                .comment("Maximum grazing angle (degrees between bullet direction and block surface) that triggers ricochet (0-90; larger = easier to ricochet)")
+                .translation("blockdurability.configuration.ricochet.maxAngleDegrees")
+                .defineInRange("maxAngleDegrees", 55.0, 1.0, 90.0);
+        RICOCHET_DAMAGE_RETENTION = builder
+                .comment("Fraction of bullet damage retained per ricochet (0.7 = loses 30% damage each bounce)")
+                .translation("blockdurability.configuration.ricochet.damageRetention")
+                .defineInRange("damageRetention", 0.7, 0.05, 0.99);
+        RICOCHET_VELOCITY_RETENTION = builder
+                .comment("Fraction of bullet speed retained per ricochet (0.7 = loses 30% speed each bounce)")
+                .translation("blockdurability.configuration.ricochet.velocityRetention")
+                .defineInRange("velocityRetention", 0.7, 0.05, 0.99);
+        RICOCHET_MIN_DAMAGE = builder
+                .comment("Minimum post-ricochet bullet damage required to bounce; below this the bullet hits normally")
+                .translation("blockdurability.configuration.ricochet.minDamage")
+                .defineInRange("minDamage", 1.0, 0.0, 100.0);
+        RICOCHET_MIN_SPEED_MPS = builder
+                .comment("Minimum post-ricochet bullet speed in m/s (blocks/sec) required to bounce; below this the bullet hits normally")
+                .translation("blockdurability.configuration.ricochet.minSpeedMps")
+                .defineInRange("minSpeedMps", 50.0, 0.0, 1000.0);
+        RICOCHET_SPREAD_DEGREES = builder
+                .comment("Random angular spread (degrees) added to the reflected trajectory (0 = perfect mirror reflection)")
+                .translation("blockdurability.configuration.ricochet.spreadDegrees")
+                .defineInRange("spreadDegrees", 3.0, 0.0, 30.0);
+        builder.pop();
+
         builder.translation("blockdurability.configuration.section.explosion").push("explosion");
         EXPLOSION_ENABLED = builder
                 .comment("Enable durability damage from explosions (TaCZ, TNT, Creeper, etc.)")
@@ -179,7 +304,7 @@ public class BlockHPConfig {
         EXPLOSION_MAX_RADIUS = builder
                 .comment("Maximum explosion radius to scan for durability damage (performance safety clamp)")
                 .translation("blockdurability.configuration.explosion.maxRadius")
-                .defineInRange("maxRadius", 16.0, 1.0, 64.0);
+                .defineInRange("maxRadius", 24.0, 1.0, 64.0);
         HANDLE_VANILLA_EXPLOSIONS = builder
                 .comment("Whether to apply residual durability damage to vanilla/mod explosions (TNT, Creeper, etc.)")
                 .translation("blockdurability.configuration.explosion.handleVanillaExplosions")
@@ -233,9 +358,6 @@ public class BlockHPConfig {
 
     public static class Config {}
 
-    /**
-     * 获取 NeoForge 正在运行环境的真实配置文件绝对路径。
-     */
     public static Path getConfigPath() {
         try {
             return FMLPaths.CONFIGDIR.get().resolve(BlockDurability.MOD_ID + "-common.toml");
@@ -244,8 +366,121 @@ public class BlockHPConfig {
         }
     }
 
+
     /**
-     * 强力持久化配置到磁盘文件 (config/blockdurability-common.toml) 并同步刷新内存及缓存。
+     * 启动时在 NeoForge 加载配置前执行的一次性旧配置迁移：
+     * 1. 若配置文件不存在（全新安装），直接跳过，交由 NeoForge 按新版默认值生成（自带 configVersion = 2）。
+     * 2. 若配置文件中已包含 general.configVersion >= CURRENT_CONFIG_VERSION，直接跳过，绝不重复备份或覆盖用户设置。
+     * 3. 若为旧版配置文件（缺少标志词或版本 < 2）：
+     *    - 将原文件备份为同目录下的 blockdurability-common.toml.pre-v2.2.bak（仅当备份不存在时创建，防无限重写）
+     *    - 强制将 general.useBulletDamage 设为 true
+     *    - 写入标志词 general.configVersion = CURRENT_CONFIG_VERSION 并落盘
+     */
+    public static synchronized boolean migratePreLoadConfig(Path path) {
+        if (path == null || Files.notExists(path)) {
+            return false;
+        }
+
+        try (CommentedFileConfig config = CommentedFileConfig.builder(path).sync().build()) {
+            config.load();
+
+            Object verObj = config.get("general.configVersion");
+            if (verObj instanceof Number num && num.intValue() >= CURRENT_CONFIG_VERSION) {
+                return false;
+            }
+
+            Path backupPath = path.resolveSibling(path.getFileName().toString() + BACKUP_SUFFIX);
+            if (Files.notExists(backupPath)) {
+                Files.copy(path, backupPath);
+                BlockDurability.LOGGER.info("Backed up legacy Block Durability config to {}", backupPath.toAbsolutePath());
+            }
+
+            Object legacyTimeout = config.get("healing.healTimeoutSeconds");
+            if (legacyTimeout instanceof Number number) {
+                if (config.get("general.healTimeoutSeconds") == null) {
+                    config.set("general.healTimeoutSeconds", number.intValue());
+                }
+                config.remove("healing.healTimeoutSeconds");
+            }
+
+            config.set("general.useBulletDamage", true);
+            config.set("general.configVersion", CURRENT_CONFIG_VERSION);
+            config.save();
+
+            BlockDurability.LOGGER.info(
+                    "Migrated legacy Block Durability config to schema v{}: forced general.useBulletDamage = true.",
+                    CURRENT_CONFIG_VERSION
+            );
+            return true;
+        } catch (Exception e) {
+            BlockDurability.LOGGER.warn("Skipped pre-load config migration due to error: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 全量持久化配置快照到磁盘并刷新预编译缓存。
+     */
+    public static synchronized boolean saveAndPersist(ConfigSnapshot s) {
+        return saveAndPersist(getConfigPath(), s);
+    }
+
+    static synchronized boolean saveAndPersist(Path path, ConfigSnapshot s) {
+        try {
+            if (SPEC != null && SPEC.isLoaded()) {
+                CONFIG_VERSION.set(CURRENT_CONFIG_VERSION);
+                BLOCK_WHITELIST.set(new ArrayList<>(s.blockWhitelist()));
+                RICOCHET_WHITELIST.set(new ArrayList<>(s.ricochetWhitelist()));
+
+                ENABLED.set(s.enabled());
+                USE_BULLET_DAMAGE.set(s.useBulletDamage());
+                DAMAGE_PER_HIT.set(s.damagePerHit());
+                BULLET_DAMAGE_MULTIPLIER.set(s.bulletDamageMultiplier());
+                HEAL_TIMEOUT_SECONDS.set(s.healTimeoutSeconds());
+
+                HARDNESS_MULTIPLIER.set(s.hardnessMultiplier());
+                MIN_BLOCK_HP.set(s.minBlockHP());
+
+                PENETRATION_ENABLED.set(s.penetrationEnabled());
+                PENETRATION_MAX_BLOCKS.set(s.penetrationMaxBlocks());
+                PENETRATION_DAMAGE_RETENTION.set(s.penetrationDamageRetention());
+                PENETRATION_VELOCITY_RETENTION.set(s.penetrationVelocityRetention());
+                PENETRATION_MIN_OVERFLOW_DAMAGE.set(s.penetrationMinOverflowDamage());
+                PENETRATION_ALLOW_SHOTGUN.set(s.penetrationAllowShotgun());
+
+                RICOCHET_ENABLED.set(s.ricochetEnabled());
+                RICOCHET_MAX_ANGLE_DEGREES.set(s.ricochetMaxAngleDegrees());
+                RICOCHET_DAMAGE_RETENTION.set(s.ricochetDamageRetention());
+                RICOCHET_VELOCITY_RETENTION.set(s.ricochetVelocityRetention());
+                RICOCHET_MIN_DAMAGE.set(s.ricochetMinDamage());
+                RICOCHET_MIN_SPEED_MPS.set(s.ricochetMinSpeedMps());
+                RICOCHET_SPREAD_DEGREES.set(s.ricochetSpreadDegrees());
+
+                EXPLOSION_ENABLED.set(s.explosionEnabled());
+                EXPLOSION_DAMAGE_MULTIPLIER.set(s.explosionDamageMultiplier());
+                EXPLOSION_MAX_RADIUS.set(s.explosionMaxRadius());
+                HANDLE_VANILLA_EXPLOSIONS.set(s.handleVanillaExplosions());
+
+                SPAWN_BREAK_PARTICLES.set(s.spawnBreakParticles());
+                PLAY_BREAK_SOUND.set(s.playBreakSound());
+                DROP_ITEMS.set(s.dropItems());
+
+                SPEC.save();
+            } else {
+                persistSnapshotFallback(path, s);
+            }
+
+            BlockDurability.LOGGER.info("Block Durability full config persisted to {}", path.toAbsolutePath());
+            BlockHPManager.invalidateCache();
+            return true;
+        } catch (Exception e) {
+            BlockDurability.LOGGER.error("Failed to persist config snapshot to disk: ", e);
+            return false;
+        }
+    }
+
+    /**
+     * 兼容旧签名的持久化重载（供单元测试与旧调用点使用）。
      */
     public static synchronized boolean saveAndPersist(List<String> whitelist,
                                                       boolean enabled,
@@ -264,9 +499,8 @@ public class BlockHPConfig {
                                                double hardness,
                                                int healTimeout) {
         try {
-            // 在游戏运行时（SPEC 已加载），通过 NeoForge 官方配置管线更新并写盘。
-            // 由框架负责原子写入与并发控制，避免与 ConfigWatcher 发生竞态或生成多余的 .bak 备份。
             if (SPEC != null && SPEC.isLoaded()) {
+                CONFIG_VERSION.set(CURRENT_CONFIG_VERSION);
                 BLOCK_WHITELIST.set(new ArrayList<>(whitelist));
                 ENABLED.set(enabled);
                 EXPLOSION_ENABLED.set(explosion);
@@ -275,11 +509,22 @@ public class BlockHPConfig {
                 HEAL_TIMEOUT_SECONDS.set(healTimeout);
                 SPEC.save();
             } else {
-                // 脱机环境或单元测试环境回退机制
-                persistToDiskFallback(path, whitelist, enabled, explosion, bulletDamage, hardness, healTimeout);
-            }
+                Path parent = path.getParent();
+                if (parent != null) Files.createDirectories(parent);
+                if (Files.notExists(path)) Files.createFile(path);
 
-            BlockDurability.LOGGER.info("Block Durability config successfully persisted to {}", path.toAbsolutePath());
+                try (CommentedFileConfig config = CommentedFileConfig.builder(path).sync().build()) {
+                    config.load();
+                    config.set("general.configVersion", CURRENT_CONFIG_VERSION);
+                    config.set("whitelist.blockWhitelist", new ArrayList<>(whitelist));
+                    config.set("general.enabled", enabled);
+                    config.set("general.useBulletDamage", bulletDamage);
+                    config.set("general.healTimeoutSeconds", healTimeout);
+                    config.set("hp_calculation.hardnessMultiplier", hardness);
+                    config.set("explosion.enabled", explosion);
+                    config.save();
+                }
+            }
             BlockHPManager.invalidateCache();
             return true;
         } catch (Exception e) {
@@ -288,33 +533,51 @@ public class BlockHPConfig {
         }
     }
 
-    private static void persistToDiskFallback(Path path,
-                                              List<String> whitelist,
-                                              boolean enabled,
-                                              boolean explosion,
-                                              boolean bulletDamage,
-                                              double hardness,
-                                              int healTimeout) throws Exception {
+    private static void persistSnapshotFallback(Path path, ConfigSnapshot s) throws Exception {
         Path parent = path.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-        if (Files.notExists(path)) {
-            Files.createFile(path);
-        }
+        if (parent != null) Files.createDirectories(parent);
+        if (Files.notExists(path)) Files.createFile(path);
 
-        CommentedFileConfig config = CommentedFileConfig.builder(path).sync().build();
-        try {
+        try (CommentedFileConfig config = CommentedFileConfig.builder(path).sync().build()) {
             config.load();
-            config.set("whitelist.blockWhitelist", new ArrayList<>(whitelist));
-            config.set("general.enabled", enabled);
-            config.set("general.useBulletDamage", bulletDamage);
-            config.set("general.healTimeoutSeconds", healTimeout);
-            config.set("hp_calculation.hardnessMultiplier", hardness);
-            config.set("explosion.enabled", explosion);
+            config.set("general.configVersion", CURRENT_CONFIG_VERSION);
+            config.set("whitelist.blockWhitelist", new ArrayList<>(s.blockWhitelist()));
+            config.set("ricochet.ricochetWhitelist", new ArrayList<>(s.ricochetWhitelist()));
+
+            config.set("general.enabled", s.enabled());
+            config.set("general.useBulletDamage", s.useBulletDamage());
+            config.set("general.damagePerHit", s.damagePerHit());
+            config.set("general.bulletDamageMultiplier", s.bulletDamageMultiplier());
+            config.set("general.healTimeoutSeconds", s.healTimeoutSeconds());
+
+            config.set("hp_calculation.hardnessMultiplier", s.hardnessMultiplier());
+            config.set("hp_calculation.minBlockHP", s.minBlockHP());
+
+            config.set("penetration.enabled", s.penetrationEnabled());
+            config.set("penetration.maxBlocks", s.penetrationMaxBlocks());
+            config.set("penetration.damageRetention", s.penetrationDamageRetention());
+            config.set("penetration.velocityRetention", s.penetrationVelocityRetention());
+            config.set("penetration.minOverflowDamage", s.penetrationMinOverflowDamage());
+            config.set("penetration.allowShotgun", s.penetrationAllowShotgun());
+
+            config.set("ricochet.enabled", s.ricochetEnabled());
+            config.set("ricochet.maxAngleDegrees", s.ricochetMaxAngleDegrees());
+            config.set("ricochet.damageRetention", s.ricochetDamageRetention());
+            config.set("ricochet.velocityRetention", s.ricochetVelocityRetention());
+            config.set("ricochet.minDamage", s.ricochetMinDamage());
+            config.set("ricochet.minSpeedMps", s.ricochetMinSpeedMps());
+            config.set("ricochet.spreadDegrees", s.ricochetSpreadDegrees());
+
+            config.set("explosion.enabled", s.explosionEnabled());
+            config.set("explosion.damageMultiplier", s.explosionDamageMultiplier());
+            config.set("explosion.maxRadius", s.explosionMaxRadius());
+            config.set("explosion.handleVanillaExplosions", s.handleVanillaExplosions());
+
+            config.set("effects.spawnBreakParticles", s.spawnBreakParticles());
+            config.set("effects.playBreakSound", s.playBreakSound());
+            config.set("effects.dropItems", s.dropItems());
+
             config.save();
-        } finally {
-            config.close();
         }
     }
 }

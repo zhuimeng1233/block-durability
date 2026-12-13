@@ -22,15 +22,18 @@ public class BlockDurability {
             GameRules.register("blockDurabilityHealSeconds", GameRules.Category.MISC, GameRules.IntegerValue.create(-1));
 
     public BlockDurability(IEventBus modEventBus, ModContainer container) {
+        // 在 NeoForge 加载配置前执行一次性旧配置迁移（备份旧文件 + 强制开启 useBulletDamage + 写入标志位防重复触发）
+        BlockHPConfig.migratePreLoadConfig(BlockHPConfig.getConfigPath());
+
         // 注册配置
         container.registerConfig(ModConfig.Type.COMMON, BlockHPConfig.SPEC);
 
-        // 客户端安全注册游戏内配置界面
+        // 客户端安全注册游戏内配置界面与快捷键绑定
         if (FMLEnvironment.dist.isClient()) {
-            ClientConfigHandler.register(container);
+            ClientConfigHandler.register(modEventBus, container);
         }
 
-        // 监听配置加载与重载事件，确保热重载后白名单和血量覆盖即时生效
+        // 监听配置加载与重载事件，确保热重载后白名单、跳弹白名单和血量覆盖即时生效
         modEventBus.addListener((ModConfigEvent.Loading event) -> {
             if (event.getConfig().getSpec() == BlockHPConfig.SPEC) {
                 BlockHPManager.invalidateCache();
