@@ -165,6 +165,7 @@ public class BlockHPConfig {
                         "  \"tag:namespace:path\"  → Block tag matching (auto-compatible with all mods!)",
                         "  \"modid:block_id\"     → Exact name match",
                         "  \"modid:*pattern*\"    → Wildcard name match",
+                        "  \"all\"                → Match ALL breakable blocks (skips air/bedrock/fluids)",
                         "Blocks NOT in this list will ignore block durability damage.",
                         "",
                         "Default covers: glass, wood planks, logs, leaves, wooden doors/trapdoors/fences"

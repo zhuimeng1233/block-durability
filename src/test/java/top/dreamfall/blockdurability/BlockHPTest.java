@@ -215,4 +215,15 @@ public class BlockHPTest {
         assertFalse(Files.exists(path));
         assertFalse(Files.exists(backupPath));
     }
+
+    @Test
+    @DisplayName("all / * 关键字识别测试")
+    void testAllKeywordRecognition() {
+        assertTrue(BlockHPConfig.isValidWhitelistEntry("all"));
+        assertTrue(BlockHPManager.isAllKeyword("all"));
+        assertTrue(BlockHPManager.isAllKeyword("ALL"));
+        assertTrue(BlockHPManager.isAllKeyword(" * "));
+        assertFalse(BlockHPManager.isAllKeyword("minecraft:stone"));
+        assertFalse(BlockHPManager.isAllKeyword("tag:minecraft:planks"));
+    }
 }

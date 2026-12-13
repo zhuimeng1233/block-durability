@@ -20,6 +20,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import top.dreamfall.blockdurability.BlockHPConfig;
+import top.dreamfall.blockdurability.BlockHPManager;
 
 import java.util.*;
 import java.util.function.Consumer;
@@ -183,7 +184,39 @@ public class BlockDurabilityScreen extends Screen {
         filterItems(searchBox != null ? searchBox.getValue() : "");
     }
 
+    private boolean hasAllKeyword(List<String> list) {
+        for (String s : list) {
+            if (BlockHPManager.isAllKeyword(s)) return true;
+        }
+        return false;
+    }
+
+    private void toggleAllKeyword(List<String> targetList, String listName) {
+        if (hasAllKeyword(targetList)) {
+            targetList.removeIf(BlockHPManager::isAllKeyword);
+            rebuildDisplayItems();
+            saveConfig();
+            init();
+            showStatus("已关闭" + listName + "全方块模式 (移除 all)", 0xFFAAAA);
+        } else {
+            targetList.add(0, "all");
+            rebuildDisplayItems();
+            saveConfig();
+            init();
+            showStatus("已添加 all：" + listName + "对所有方块生效！", 0x55FF55);
+        }
+    }
+
     private WhitelistItem resolveItemInfo(String raw, boolean isRicochet) {
+        if (BlockHPManager.isAllKeyword(raw)) {
+            return new WhitelistItem(
+                    raw,
+                    isRicochet ? "§e★ 所有方块可跳弹 (all)" : "§c★ 所有方块可破坏 (all)",
+                    "关键字 all（自动跳过空气/基岩/流体）",
+                    new ItemStack(Items.NETHER_STAR),
+                    "全局生效"
+            );
+        }
         if (raw.startsWith("tag:")) {
             String tagId = raw.substring(4).trim();
             ResourceLocation rl = ResourceLocation.tryParse(tagId);
@@ -327,13 +360,13 @@ public class BlockDurabilityScreen extends Screen {
 
         int toolX = this.width - toolWidth - margin;
         int btnY = contentTop + 6;
-        int btnH = 20;
-        int gap = 5;
+        int btnH = 18;
+        int gap = 4;
 
         Consumer<String> addAction = isRicochet ? this::addRicochetEntry : this::addBlockEntry;
         String addTitle = isRicochet ? "添加到跳弹白名单" : "添加到破坏白名单";
 
-        this.addRenderableWidget(Button.builder(Component.literal("§b＋ 添加方块..."), btn -> {
+        this.addRenderableWidget(Button.builder(Component.literal("§b＋ 添加方块/分类..."), btn -> {
             if (this.minecraft != null) {
                 this.minecraft.setScreen(new AddBlockScreen(this, addTitle, addAction));
             }
@@ -373,11 +406,23 @@ public class BlockDurabilityScreen extends Screen {
         if (isRicochet) {
             this.addRenderableWidget(Button.builder(Component.literal("§d📦 导入炼药锅/金属"), btn -> addRicochetPresets())
                     .bounds(toolX + 4, btnY, toolWidth - 8, btnH).build());
+            btnY += btnH + gap;
+            boolean allOn = hasAllKeyword(currentRicochetWhitelist);
+            this.addRenderableWidget(Button.builder(
+                    Component.literal(allOn ? "§a⚡ 全方块跳弹: 开(all)" : "§e⚡ 一键所有方块(all)"),
+                    btn -> toggleAllKeyword(currentRicochetWhitelist, "跳弹白名单")
+            ).bounds(toolX + 4, btnY, toolWidth - 8, btnH).build());
         } else {
             this.addRenderableWidget(Button.builder(Component.literal("§d📦 导入常用木/玻璃"), btn -> addBreakPresets())
                     .bounds(toolX + 4, btnY, toolWidth - 8, btnH).build());
+            btnY += btnH + gap;
+            boolean allOn = hasAllKeyword(currentBlockWhitelist);
+            this.addRenderableWidget(Button.builder(
+                    Component.literal(allOn ? "§a⚡ 全方块破坏: 开(all)" : "§c⚡ 一键所有方块(all)"),
+                    btn -> toggleAllKeyword(currentBlockWhitelist, "破坏白名单")
+            ).bounds(toolX + 4, btnY, toolWidth - 8, btnH).build());
         }
-        btnY += btnH + gap + 6;
+        btnY += btnH + gap + 5;
 
         // 右侧附带当前列表最常用的快速开关
         if (isRicochet) {
