@@ -16,15 +16,19 @@ import net.minecraft.world.level.block.Blocks;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 /**
  * 仿 Advanced XRay 风格的全局方块检索与添加弹窗 (Forge 1.20.1)。
+ * 同时支持破坏白名单与跳弹白名单复用。
  */
 public class AddBlockScreen extends Screen {
 
     public record BlockItemInfo(Block block, String id, String name, ItemStack stack) {}
 
     private final BlockDurabilityScreen parentScreen;
+    private final String titleText;
+    private final Consumer<String> onSelect;
     private final List<BlockItemInfo> allBlocks = new ArrayList<>();
     private final List<BlockItemInfo> filteredBlocks = new ArrayList<>();
 
@@ -33,8 +37,14 @@ public class AddBlockScreen extends Screen {
     private static final int ITEM_ROW_HEIGHT = 26;
 
     public AddBlockScreen(BlockDurabilityScreen parentScreen) {
-        super(Component.literal("选择要添加的方块"));
+        this(parentScreen, "选择要添加的方块", parentScreen::addBlockEntry);
+    }
+
+    public AddBlockScreen(BlockDurabilityScreen parentScreen, String titleText, Consumer<String> onSelect) {
+        super(Component.literal(titleText));
         this.parentScreen = parentScreen;
+        this.titleText = titleText;
+        this.onSelect = onSelect;
         buildBlockDatabase();
     }
 
@@ -95,7 +105,6 @@ public class AddBlockScreen extends Screen {
 
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        // 渲染标准背景底色
         this.renderBackground(guiGraphics);
 
         int winWidth = Math.min(320, this.width - 40);
@@ -109,7 +118,7 @@ public class AddBlockScreen extends Screen {
         guiGraphics.fill(winX, winY, winX + winWidth, winY + winHeight, 0xFF141414);
 
         // 顶栏标题
-        guiGraphics.drawString(this.font, "§l选择要添加的方块 (" + filteredBlocks.size() + ")", winX + 10, winY + 8, 0xFFFFFF, true);
+        guiGraphics.drawString(this.font, "§l" + titleText + " (" + filteredBlocks.size() + ")", winX + 10, winY + 8, 0xFFFFFF, true);
 
         // 分割线
         guiGraphics.fill(winX + 8, winY + 22, winX + winWidth - 8, winY + 23, 0xFF333333);
@@ -143,12 +152,10 @@ public class AddBlockScreen extends Screen {
                 guiGraphics.fill(winX + 6, rowY, winX + winWidth - 14, rowY + ITEM_ROW_HEIGHT, 0x2AFFFFFF);
             }
 
-            // 渲染方块物品图标
             if (!info.stack.isEmpty()) {
                 guiGraphics.renderItem(info.stack, winX + 8, rowY + 5);
             }
 
-            // 渲染方块中文名称与 ID
             guiGraphics.drawString(this.font, info.name, winX + 30, rowY + 4, isHovered ? 0xFFFFAA : 0xFFFFFF, true);
             guiGraphics.drawString(this.font, info.id, winX + 30, rowY + 14, 0xFFAAAAAA, true);
         }
@@ -165,7 +172,6 @@ public class AddBlockScreen extends Screen {
             guiGraphics.fill(scrollbarX, thumbY, scrollbarX + 4, thumbY + thumbHeight, 0xFF888888);
         }
 
-        // 渲染输入框和取消按钮
         for (net.minecraft.client.gui.components.Renderable renderable : this.renderables) {
             renderable.render(guiGraphics, mouseX, mouseY, partialTick);
         }
@@ -186,7 +192,7 @@ public class AddBlockScreen extends Screen {
             int clickedIndex = (int) (mouseY - listTop + scrollOffset) / ITEM_ROW_HEIGHT;
             if (clickedIndex >= 0 && clickedIndex < filteredBlocks.size()) {
                 BlockItemInfo selected = filteredBlocks.get(clickedIndex);
-                parentScreen.addBlockEntry(selected.id);
+                onSelect.accept(selected.id);
                 if (this.minecraft != null) {
                     this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
                     this.minecraft.setScreen(this.parentScreen);
@@ -201,7 +207,6 @@ public class AddBlockScreen extends Screen {
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
         if (delta != 0) {
-            int winWidth = Math.min(320, this.width - 40);
             int winHeight = Math.min(260, this.height - 40);
             int listHeight = winHeight - 57;
             int totalHeight = filteredBlocks.size() * ITEM_ROW_HEIGHT;

@@ -22,15 +22,18 @@ public class BlockDurability {
             GameRules.register("blockDurabilityHealSeconds", GameRules.Category.MISC, GameRules.IntegerValue.create(-1));
 
     public BlockDurability() {
+        // 在 Forge 加载配置文件前执行一次性旧配置迁移（备份旧文件 + 强制开启 useBulletDamage + 写入标志位防重复触发）
+        BlockHPConfig.migratePreLoadConfig(BlockHPConfig.getConfigPath());
+
         // 注册配置
         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, BlockHPConfig.SPEC);
 
-        // 客户端安全注册游戏内配置界面与快捷指令
+        // 客户端安全注册游戏内配置界面、快捷指令与按键绑定
         if (FMLEnvironment.dist.isClient()) {
             ClientConfigHandler.register();
         }
 
-        // 监听配置加载与重载事件，确保热重载后白名单和血量覆盖即时生效
+        // 监听配置加载与重载事件，确保热重载后白名单、跳弹白名单和血量覆盖即时生效
         FMLJavaModLoadingContext.get().getModEventBus().addListener((ModConfigEvent.Loading event) -> {
             if (event.getConfig().getSpec() == BlockHPConfig.SPEC) {
                 BlockHPManager.invalidateCache();

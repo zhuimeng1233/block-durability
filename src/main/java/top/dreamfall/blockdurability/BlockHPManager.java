@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
- * 方块耐久管理。白名单制（支持 Tag）+ 硬度计算血量。
+ * 方块耐久管理。白名单制（支持 Tag）+ 硬度计算血量 + 跳弹白名单。
  * 具备多维度安全隔离与超时自动愈合/内存清理机制。
  */
 public class BlockHPManager {
@@ -32,10 +32,14 @@ public class BlockHPManager {
     private static final ConcurrentHashMap<BlockKey, DamageState> damagedBlocks = new ConcurrentHashMap<>();
     private static int nextCrackId = 0;
 
-    /** 预编译：Tag 白名单 */
+    /** 预编译：破坏 Tag 白名单 */
     private static final List<TagKey<Block>> tagWhitelist = new ArrayList<>();
-    /** 预编译：名字白名单正则表达式 */
+    /** 预编译：破坏名字白名单正则表达式 */
     private static final List<Pattern> nameWhitelistPatterns = new ArrayList<>();
+    /** 预编译：跳弹 Tag 白名单 */
+    private static final List<TagKey<Block>> ricochetTagWhitelist = new ArrayList<>();
+    /** 预编译：跳弹名字白名单正则表达式 */
+    private static final List<Pattern> ricochetNameWhitelistPatterns = new ArrayList<>();
     /** 预编译的 HP 覆盖：Pattern → hp */
     private static final List<HPOverride> hpOverrides = new ArrayList<>();
     private static volatile boolean compiled = false;
@@ -51,7 +55,7 @@ public class BlockHPManager {
     }
 
     /**
-     * @return 方块是否在白名单中（可被破坏）
+     * @return 方块是否在破坏白名单中（可被破坏）
      */
     public static boolean isBreakable(BlockState state) {
         if (state == null || state.isAir()) return false;
@@ -66,6 +70,25 @@ public class BlockHPManager {
         // 名字匹配（正则 & 通配符）
         String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
         for (Pattern pattern : nameWhitelistPatterns) {
+            if (pattern.matcher(id).matches()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * @return 方块是否在跳弹白名单中（允许触发跳弹）
+     */
+    public static boolean isRicochetBlock(BlockState state) {
+        if (state == null || state.isAir()) return false;
+
+        compileIfNeeded();
+
+        for (TagKey<Block> tag : ricochetTagWhitelist) {
+            if (state.is(tag)) return true;
+        }
+
+        String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+        for (Pattern pattern : ricochetNameWhitelistPatterns) {
             if (pattern.matcher(id).matches()) return true;
         }
         return false;
@@ -272,28 +295,8 @@ public class BlockHPManager {
     private static synchronized void compileIfNeeded() {
         if (compiled) return;
 
-        tagWhitelist.clear();
-        nameWhitelistPatterns.clear();
-
-        for (String entry : BlockHPConfig.BLOCK_WHITELIST.get()) {
-            if (entry == null) continue;
-            String trimmed = entry.trim();
-            if (trimmed.isEmpty()) continue;
-
-            if (trimmed.startsWith("tag:")) {
-                // Tag 匹配：tag:namespace:path
-                String tagId = trimmed.substring(4).trim();
-                ResourceLocation rl = tagId.isEmpty() ? null : ResourceLocation.tryParse(tagId);
-                if (rl != null && !rl.getPath().isEmpty()) {
-                    tagWhitelist.add(TagKey.create(Registries.BLOCK, rl));
-                } else {
-                    BlockDurability.LOGGER.warn("Invalid tag in block whitelist: '{}'. Skipping.", trimmed);
-                }
-            } else {
-                // 名字匹配（精确 / 通配符）
-                nameWhitelistPatterns.add(globToPattern(trimmed));
-            }
-        }
+        compileWhitelistEntries(BlockHPConfig.BLOCK_WHITELIST.get(), tagWhitelist, nameWhitelistPatterns, "block whitelist");
+        compileWhitelistEntries(BlockHPConfig.RICOCHET_WHITELIST.get(), ricochetTagWhitelist, ricochetNameWhitelistPatterns, "ricochet whitelist");
 
         // 编译 HP 覆盖
         hpOverrides.clear();
@@ -322,6 +325,32 @@ public class BlockHPManager {
         }
 
         compiled = true;
+    }
+
+    private static void compileWhitelistEntries(List<? extends String> rawEntries,
+                                                List<TagKey<Block>> targetTags,
+                                                List<Pattern> targetPatterns,
+                                                String label) {
+        targetTags.clear();
+        targetPatterns.clear();
+
+        for (String entry : rawEntries) {
+            if (entry == null) continue;
+            String trimmed = entry.trim();
+            if (trimmed.isEmpty()) continue;
+
+            if (trimmed.startsWith("tag:")) {
+                String tagId = trimmed.substring(4).trim();
+                ResourceLocation rl = tagId.isEmpty() ? null : ResourceLocation.tryParse(tagId);
+                if (rl != null && !rl.getPath().isEmpty()) {
+                    targetTags.add(TagKey.create(Registries.BLOCK, rl));
+                } else {
+                    BlockDurability.LOGGER.warn("Invalid tag in {}: '{}'. Skipping.", label, trimmed);
+                }
+            } else {
+                targetPatterns.add(globToPattern(trimmed));
+            }
+        }
     }
 
     /**

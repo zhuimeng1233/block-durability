@@ -46,6 +46,13 @@ minecraft {
 repositories {
     mavenCentral()
     maven {
+        name = "Modrinth"
+        url = "https://api.modrinth.com/maven"
+        content {
+            includeGroup "maven.modrinth"
+        }
+    }
+    maven {
         name = "Curse Maven"
         url = "https://www.cursemaven.com"
         content {
@@ -56,7 +63,7 @@ repositories {
 
 dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
-    compileOnly fg.deobf("curse.maven:timeless-and-classics-zero-1028108:${tacz_version}")
+    compileOnly fg.deobf("maven.modrinth:timeless-and-classics-zero:${tacz_version}")
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

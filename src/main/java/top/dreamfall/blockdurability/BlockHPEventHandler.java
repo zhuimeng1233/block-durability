@@ -4,6 +4,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ClipContext;
@@ -13,7 +14,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.event.level.ChunkEvent;
@@ -197,6 +197,25 @@ public class BlockHPEventHandler {
                     SoundSource.BLOCKS,
                     0.5F + damageRatio * 0.5F,
                     0.8F + level.random.nextFloat() * 0.4F);
+        }
+    }
+
+    /**
+     * 跳弹火花粒子与响亮金属弹射音效。
+     */
+    public static void spawnRicochetEffects(ServerLevel level, BlockPos pos, Vec3 hitVec) {
+        if (BlockHPConfig.SPAWN_BREAK_PARTICLES.get()) {
+            level.sendParticles(ParticleTypes.CRIT, hitVec.x, hitVec.y, hitVec.z,
+                    10, 0.08, 0.08, 0.08, 0.35);
+            level.sendParticles(ParticleTypes.ELECTRIC_SPARK, hitVec.x, hitVec.y, hitVec.z,
+                    6, 0.05, 0.05, 0.05, 0.25);
+        }
+        if (BlockHPConfig.PLAY_BREAK_SOUND.get()) {
+            level.playSound(null, pos,
+                    SoundEvents.ANVIL_LAND,
+                    SoundSource.BLOCKS,
+                    1.8F,
+                    1.65F + level.random.nextFloat() * 0.35F);
         }
     }
 
