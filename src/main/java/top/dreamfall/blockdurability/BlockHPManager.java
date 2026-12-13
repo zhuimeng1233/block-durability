@@ -42,7 +42,16 @@ public class BlockHPManager {
     private static final List<Pattern> ricochetNameWhitelistPatterns = new ArrayList<>();
     /** 预编译的 HP 覆盖：Pattern → hp */
     private static final List<HPOverride> hpOverrides = new ArrayList<>();
+    /** 白名单包含 all / * 时启用全方块匹配 */
+    private static volatile boolean breakAllBlocks = false;
+    private static volatile boolean ricochetAllBlocks = false;
     private static volatile boolean compiled = false;
+
+    public static boolean isAllKeyword(String raw) {
+        if (raw == null) return false;
+        String t = raw.trim();
+        return t.equalsIgnoreCase("all") || t.equals("*");
+    }
 
     // ==================== 公开 API ====================
 
@@ -61,6 +70,12 @@ public class BlockHPManager {
         if (state == null || state.isAir()) return false;
 
         compileIfNeeded();
+
+        // 关键字 all：允许破坏所有非流体、非不可破坏（基岩等）方块，或显式配置了 HP 覆盖的方块
+        if (breakAllBlocks) {
+            return state.getFluidState().isEmpty()
+                    && (state.getBlock().defaultDestroyTime() >= 0f || hasHpOverride(state));
+        }
 
         // Tag 匹配（O(1)，优先）
         for (TagKey<Block> tag : tagWhitelist) {
@@ -82,6 +97,10 @@ public class BlockHPManager {
         if (state == null || state.isAir()) return false;
 
         compileIfNeeded();
+
+        if (ricochetAllBlocks) {
+            return state.getFluidState().isEmpty();
+        }
 
         for (TagKey<Block> tag : ricochetTagWhitelist) {
             if (state.is(tag)) return true;
@@ -295,8 +314,8 @@ public class BlockHPManager {
     private static synchronized void compileIfNeeded() {
         if (compiled) return;
 
-        compileWhitelistEntries(BlockHPConfig.BLOCK_WHITELIST.get(), tagWhitelist, nameWhitelistPatterns, "block whitelist");
-        compileWhitelistEntries(BlockHPConfig.RICOCHET_WHITELIST.get(), ricochetTagWhitelist, ricochetNameWhitelistPatterns, "ricochet whitelist");
+        breakAllBlocks = compileWhitelistEntries(BlockHPConfig.BLOCK_WHITELIST.get(), tagWhitelist, nameWhitelistPatterns, "block whitelist");
+        ricochetAllBlocks = compileWhitelistEntries(BlockHPConfig.RICOCHET_WHITELIST.get(), ricochetTagWhitelist, ricochetNameWhitelistPatterns, "ricochet whitelist");
 
         // 编译 HP 覆盖
         hpOverrides.clear();
@@ -327,17 +346,23 @@ public class BlockHPManager {
         compiled = true;
     }
 
-    private static void compileWhitelistEntries(List<? extends String> rawEntries,
-                                                List<TagKey<Block>> targetTags,
-                                                List<Pattern> targetPatterns,
-                                                String label) {
+    private static boolean compileWhitelistEntries(List<? extends String> rawEntries,
+                                                   List<TagKey<Block>> targetTags,
+                                                   List<Pattern> targetPatterns,
+                                                   String label) {
         targetTags.clear();
         targetPatterns.clear();
+        boolean matchAll = false;
 
         for (String entry : rawEntries) {
             if (entry == null) continue;
             String trimmed = entry.trim();
             if (trimmed.isEmpty()) continue;
+
+            if (isAllKeyword(trimmed)) {
+                matchAll = true;
+                continue;
+            }
 
             if (trimmed.startsWith("tag:")) {
                 String tagId = trimmed.substring(4).trim();
@@ -351,6 +376,7 @@ public class BlockHPManager {
                 targetPatterns.add(globToPattern(trimmed));
             }
         }
+        return matchAll;
     }
 
     /**
