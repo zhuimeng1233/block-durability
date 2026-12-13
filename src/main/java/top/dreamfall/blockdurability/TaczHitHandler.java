@@ -172,6 +172,9 @@ public class TaczHitHandler {
         bullet.setShotDamageMultiplier(newMult);
         bullet.setDeltaMovement(nextVel);
         bullet.setPos(resumePos.subtract(nextVel));
+        if (bullet.tickCount > 0) {
+            bullet.tickCount--;
+        }
 
         tag.putInt(NBT_RICOCHET_COUNT, ricochetCount + 1);
         tag.putFloat(NBT_SHOT_DAMAGE_MULT, newMult);
@@ -228,6 +231,10 @@ public class TaczHitHandler {
         bullet.setShotDamageMultiplier(newMult);
         bullet.setDeltaMovement(nextVel);
         bullet.setPos(resumePos.subtract(nextVel));
+        // 补偿穿透该方块消耗的 1 tick，防止 TaCZ 短寿命子弹（如 0.75s~0.8s）在伤害耗尽前被提前回收
+        if (bullet.tickCount > 0) {
+            bullet.tickCount--;
+        }
 
         tag.putInt(NBT_PENETRATION_COUNT, penetratedCount + 1);
         tag.putFloat(NBT_SHOT_DAMAGE_MULT, newMult);
