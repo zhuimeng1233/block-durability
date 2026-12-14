@@ -4,7 +4,7 @@ license = "MIT"
 
 [[mods]]
 modId = "blockdurability"
-version = "2.2.0-forge"
+version = "2.2.1-forge"
 displayName = "Block Durability"
 authors = "坠梦"
 description = "Give blocks durability based on hardness. Shoot glass, wood, and more until they break! Supports bullet penetration and ricochet with TaCZ."
@@ -27,5 +27,5 @@ side = "BOTH"
 modId = "tacz"
 mandatory = false
 versionRange = "[1.0.2,)"
-ordering = "NONE"
+ordering = "AFTER"
 side = "BOTH"

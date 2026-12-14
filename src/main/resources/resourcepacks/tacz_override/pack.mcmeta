@@ -1,0 +1,6 @@
+{
+  "pack": {
+    "pack_format": 15,
+    "description": "Block Durability - Override TaCZ bullet_ignore for fences, fence gates and leaves"
+  }
+}
