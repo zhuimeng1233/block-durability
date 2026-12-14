@@ -11,6 +11,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -29,6 +30,8 @@ public class TaczHitHandler {
     private static final String NBT_PENETRATION_COUNT = "bd_penetration_count";
     private static final String NBT_RICOCHET_COUNT = "bd_ricochet_count";
     private static final String NBT_SHOT_DAMAGE_MULT = "bd_shot_damage_mult";
+    private static final String NBT_PASSTHROUGH_COUNT = "bd_passthrough_count";
+    private static final int SAFETY_MAX_PASSTHROUGH = 32;
 
     /** 极端配置下的防死循环硬熔断上限（正常 30% 衰减下远早于此值停止） */
     private static final int SAFETY_MAX_RICOCHETS = 32;
@@ -36,7 +39,6 @@ public class TaczHitHandler {
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onAmmoHitBlock(AmmoHitBlockEvent event) {
         if (event.isCanceled()) return;
-        if (!BlockHPConfig.ENABLED.get()) return;
 
         Level level = event.getLevel();
         if (!(level instanceof ServerLevel serverLevel)) return;
@@ -48,6 +50,13 @@ public class TaczHitHandler {
         EntityKineticBullet bullet = event.getAmmo();
         Vec3 hitVec = event.getHitResult().getLocation();
 
+        if (!BlockHPConfig.ENABLED.get()) {
+            if (bullet != null && isSoftPassThroughBlock(state)) {
+                tryPassThroughSoftBlock(event, bullet, pos, hitVec);
+            }
+            return;
+        }
+
         // --- 1. 跳弹判定（优先于破坏白名单检查：允许非破坏白名单硬方块如炼药锅触发跳弹） ---
         if (bullet != null
                 && BlockHPConfig.RICOCHET_ENABLED.get()
@@ -58,7 +67,12 @@ public class TaczHitHandler {
         }
 
         // 不在破坏白名单 → 什么都不做，TACZ 原逻辑照常（同时天然终止穿透）
-        if (!BlockHPManager.isBreakable(state)) return;
+        if (!BlockHPManager.isBreakable(state)) {
+            if (bullet != null && isSoftPassThroughBlock(state)) {
+                tryPassThroughSoftBlock(event, bullet, pos, hitVec);
+            }
+            return;
+        }
 
         // --- 2. 计算单发直接命中伤害 ---
         float damage;
@@ -77,7 +91,7 @@ public class TaczHitHandler {
         Optional<Float> remaining = BlockHPManager.damageBlock(level, pos, state, damage);
 
         if (remaining.isEmpty()) {
-            BlockDurability.LOGGER.info("Block broken by bullet: {} at {} with dmg {}", state.getBlock(), pos, damage);
+            BlockDurability.LOGGER.debug("Block broken by bullet: {} at {} with dmg {}", state.getBlock(), pos, damage);
             BlockHPEventHandler.spawnBreakEffects(serverLevel, pos, state);
 
             // 尝试保活原子弹继续穿透后续方块
@@ -244,6 +258,55 @@ public class TaczHitHandler {
                 "Bullet kept alive for penetration #{}: overflowDmg={}, mult={} -> {}",
                 penetratedCount + 1, overflowBlockDamage, prevMult, newMult
         );
+    }
+
+    /**
+     * 原版 TaCZ 在 bullet_ignore 中默认忽略的方块（栅栏、栅栏门、树叶）。
+     * 当它们处于破坏白名单时可被击碎；不在白名单（或模组关闭）时自动无损穿行，还原 TaCZ 原版手感。
+     */
+    private static boolean isSoftPassThroughBlock(BlockState state) {
+        return state.is(BlockTags.LEAVES)
+                || state.is(BlockTags.FENCES)
+                || state.is(BlockTags.FENCE_GATES);
+    }
+
+    /**
+     * 零掉伤、零减速穿行未在白名单中的树叶/栅栏/栅栏门：
+     * 通过射线与方块 1x1x1 AABB 求出口距离，将子弹直接移出背面 0.02 格并取消命中事件。
+     */
+    private static void tryPassThroughSoftBlock(AmmoHitBlockEvent event,
+                                                EntityKineticBullet bullet,
+                                                BlockPos pos,
+                                                Vec3 hitVec) {
+        CompoundTag tag = bullet.getPersistentData();
+        int passCount = tag.getInt(NBT_PASSTHROUGH_COUNT);
+        if (passCount >= SAFETY_MAX_PASSTHROUGH) return;
+
+        Vec3 vel = bullet.getDeltaMovement();
+        double speed = vel.length();
+        if (!Double.isFinite(speed) || speed < 1.0E-4) return;
+
+        Vec3 dir = vel.scale(1.0 / speed);
+        double tx = dir.x > 1.0E-6 ? (pos.getX() + 1.0 - hitVec.x) / dir.x
+                  : (dir.x < -1.0E-6 ? (pos.getX() - hitVec.x) / dir.x : Double.POSITIVE_INFINITY);
+        double ty = dir.y > 1.0E-6 ? (pos.getY() + 1.0 - hitVec.y) / dir.y
+                  : (dir.y < -1.0E-6 ? (pos.getY() - hitVec.y) / dir.y : Double.POSITIVE_INFINITY);
+        double tz = dir.z > 1.0E-6 ? (pos.getZ() + 1.0 - hitVec.z) / dir.z
+                  : (dir.z < -1.0E-6 ? (pos.getZ() - hitVec.z) / dir.z : Double.POSITIVE_INFINITY);
+
+        double tExit = Math.min(tx, Math.min(ty, tz));
+        if (!Double.isFinite(tExit) || tExit < 0.0) {
+            tExit = 0.05;
+        }
+        tExit = Math.clamp(tExit, 0.02, 1.80);
+
+        Vec3 resumePos = hitVec.add(dir.scale(tExit + 0.02));
+        bullet.setPos(resumePos.subtract(vel));
+        if (bullet.tickCount > 0) {
+            bullet.tickCount--;
+        }
+        tag.putInt(NBT_PASSTHROUGH_COUNT, passCount + 1);
+        event.setCanceled(true);
     }
 
     private record BulletInfo(boolean isExplosive, int bulletAmount) {}

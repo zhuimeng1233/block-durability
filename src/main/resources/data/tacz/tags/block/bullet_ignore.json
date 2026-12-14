@@ -1,7 +1,9 @@
 {
-  "replace": true,
-  "values": [
-    "minecraft:iron_bars",
+  "replace": false,
+  "values": [],
+  "remove": [
+    "#minecraft:fences",
+    "#minecraft:fence_gates",
     "#minecraft:leaves"
   ]
 }

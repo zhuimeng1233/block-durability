@@ -688,7 +688,7 @@ public class BlockDurabilityScreen extends Screen {
         int contentBottom = this.height - bottomBarHeight - 10;
 
         // 顶部主标题
-        guiGraphics.drawString(this.font, "§lBlock Durability 方块耐久管理中心 §7v2.2.0", margin + 2, 10, 0xFFFFFF, true);
+        guiGraphics.drawString(this.font, "§lBlock Durability 方块耐久管理中心 §7v2.2.1", margin + 2, 10, 0xFFFFFF, true);
 
         if (activeTab == Tab.BREAK_WHITELIST || activeTab == Tab.RICOCHET_WHITELIST) {
             renderWhitelistTab(guiGraphics, mouseX, mouseY, margin, contentTop, contentBottom);

@@ -1,5 +1,10 @@
 package top.dreamfall.blockdurability;
 
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.Pack;
+import net.minecraft.server.packs.repository.PackSource;
 import net.minecraft.world.level.GameRules;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -8,6 +13,7 @@ import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.config.ModConfigEvent;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.AddPackFindersEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.dreamfall.blockdurability.client.ClientConfigHandler;
@@ -32,6 +38,18 @@ public class BlockDurability {
         if (FMLEnvironment.dist.isClient()) {
             ClientConfigHandler.register(modEventBus, container);
         }
+
+        // 注册内置顶层数据包（Pack.Position.TOP），确保永远在 mod_data (TaCZ) 之后加载，彻底移除栅栏/栅栏门/树叶的无条件忽略
+        modEventBus.addListener((AddPackFindersEvent event) -> {
+            event.addPackFinders(
+                    ResourceLocation.fromNamespaceAndPath(MOD_ID, "resourcepacks/tacz_override"),
+                    PackType.SERVER_DATA,
+                    Component.literal("Block Durability - TaCZ Bullet Ignore Override"),
+                    PackSource.BUILT_IN,
+                    true,
+                    Pack.Position.TOP
+            );
+        });
 
         // 监听配置加载与重载事件，确保热重载后白名单、跳弹白名单和血量覆盖即时生效
         modEventBus.addListener((ModConfigEvent.Loading event) -> {

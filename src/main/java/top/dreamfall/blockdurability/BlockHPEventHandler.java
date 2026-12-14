@@ -34,6 +34,9 @@ import java.util.Set;
  */
 public class BlockHPEventHandler {
 
+    /** 单次爆炸最大视线射线检测预算，防止超大半径核弹+all 导致单 tick 尖峰 */
+    private static final int MAX_EXPLOSION_RAYCASTS = 4096;
+
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onExplosionDetonate(ExplosionEvent.Detonate event) {
         if (!BlockHPConfig.ENABLED.get() || !BlockHPConfig.EXPLOSION_ENABLED.get()) return;
@@ -73,6 +76,7 @@ public class BlockHPEventHandler {
         float multiplier = BlockHPConfig.EXPLOSION_DAMAGE_MULTIPLIER.get().floatValue();
         float baseDamage = effectiveRadius * 4.0f * multiplier;
 
+        int raycastCount = 0;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         for (int x = minX; x <= maxX; x++) {
             for (int y = minY; y <= maxY; y++) {
@@ -94,6 +98,7 @@ public class BlockHPEventHandler {
                     // 视线阻挡检测（贴脸 1.8 格内冲击波直接贯通，超出 1.8 格检测实心掩体阻隔）
                     Vec3 targetCenter = new Vec3(x + 0.5, y + 0.5, z + 0.5);
                     if (distSq > 3.24) {
+                        if (++raycastCount > MAX_EXPLOSION_RAYCASTS) continue;
                         BlockHitResult hit = serverLevel.clip(new ClipContext(
                                 center,
                                 targetCenter,

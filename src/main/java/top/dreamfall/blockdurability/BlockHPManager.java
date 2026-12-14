@@ -18,14 +18,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
- * 方块耐久管理。白名单制（支持 Tag）+ 硬度计算血量 + 跳弹白名单缓存。
- * 具备多维度安全隔离与超时自动愈合/内存清理机制。
+ * 方块耐久管理 (v2.2.1)：
+ * - 白名单制（支持 Tag / 精确名 / 通配符 / all 关键字）
+ * - O(1) Block 级结果缓存（破坏白名单、跳弹白名单、最大血量、HP 覆盖），配置重载时自动失效
+ * - 裂纹阶段去重发包，大幅减少高频扫射时的网络包开销
+ * - 多维度安全隔离与超时自愈 / 区块卸载内存回收
  */
 public class BlockHPManager {
 
     public record BlockKey(ResourceKey<Level> dimension, BlockPos pos) {}
 
-    private record DamageState(float currentHP, float maxHP, int crackId, long lastHitTime) {}
+    private record DamageState(float currentHP, float maxHP, int crackId, int lastCrackStage, long lastHitTime) {}
 
     private record HPOverride(Pattern pattern, float hp) {}
 
@@ -42,6 +45,13 @@ public class BlockHPManager {
     private static final List<Pattern> ricochetNameWhitelistPatterns = new ArrayList<>();
     /** 预编译的 HP 覆盖：Pattern → hp */
     private static final List<HPOverride> hpOverrides = new ArrayList<>();
+
+    /** O(1) 按 Block 实例缓存查询结果，避免热路径重复字符串拼接与正则匹配 */
+    private static final ConcurrentHashMap<Block, Boolean> breakableCache = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Block, Boolean> ricochetCache = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Block, Float> maxHpCache = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Block, Boolean> hpOverrideCache = new ConcurrentHashMap<>();
+
     /** 白名单包含 all / * 时启用全方块匹配 */
     private static volatile boolean breakAllBlocks = false;
     private static volatile boolean ricochetAllBlocks = false;
@@ -56,10 +66,14 @@ public class BlockHPManager {
     // ==================== 公开 API ====================
 
     /**
-     * 重置预编译缓存（配置热重载时调用）
+     * 重置预编译缓存与 Block 级热路径缓存（配置热重载时调用）
      */
     public static synchronized void invalidateCache() {
         compiled = false;
+        breakableCache.clear();
+        ricochetCache.clear();
+        maxHpCache.clear();
+        hpOverrideCache.clear();
         BlockDurability.LOGGER.info("Block Durability cache invalidated due to config reload.");
     }
 
@@ -75,7 +89,8 @@ public class BlockHPManager {
             return state.getFluidState().isEmpty()
                     && (state.getBlock().defaultDestroyTime() >= 0f || hasHpOverride(state));
         }
-        return matchesWhitelist(state, tagWhitelist, nameWhitelistPatterns);
+        return breakableCache.computeIfAbsent(state.getBlock(),
+                b -> matchesWhitelist(state, tagWhitelist, nameWhitelistPatterns));
     }
 
     /**
@@ -88,7 +103,12 @@ public class BlockHPManager {
         if (ricochetAllBlocks) {
             return state.getFluidState().isEmpty();
         }
-        return matchesWhitelist(state, ricochetTagWhitelist, ricochetNameWhitelistPatterns);
+        return ricochetCache.computeIfAbsent(state.getBlock(),
+                b -> matchesWhitelist(state, ricochetTagWhitelist, ricochetNameWhitelistPatterns));
+    }
+
+    private static String getBlockIdString(BlockState state) {
+        return BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
     }
 
     private static boolean matchesWhitelist(BlockState state,
@@ -98,9 +118,10 @@ public class BlockHPManager {
         for (TagKey<Block> tag : tags) {
             if (state.is(tag)) return true;
         }
+        if (patterns.isEmpty()) return false;
 
         // 名字匹配（正则 & 通配符）
-        String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+        String id = getBlockIdString(state);
         for (Pattern pattern : patterns) {
             if (pattern.matcher(id).matches()) return true;
         }
@@ -113,13 +134,16 @@ public class BlockHPManager {
     public static boolean hasHpOverride(BlockState state) {
         if (state == null) return false;
         compileIfNeeded();
-        String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
-        for (HPOverride override : hpOverrides) {
-            if (override.pattern().matcher(id).matches()) {
-                return true;
+        if (hpOverrides.isEmpty()) return false;
+        return hpOverrideCache.computeIfAbsent(state.getBlock(), b -> {
+            String id = getBlockIdString(state);
+            for (HPOverride override : hpOverrides) {
+                if (override.pattern().matcher(id).matches()) {
+                    return true;
+                }
             }
-        }
-        return false;
+            return false;
+        });
     }
 
     /**
@@ -155,32 +179,38 @@ public class BlockHPManager {
         }
 
         int crackId = (existing != null) ? existing.crackId : allocateCrackId();
-        damagedBlocks.put(key, new DamageState(newHP, maxHP, crackId, System.currentTimeMillis()));
-        sendCrackProgress(serverLevel, pos, crackId, newHP, maxHP);
+        int newStage = computeCrackStage(newHP, maxHP);
+        damagedBlocks.put(key, new DamageState(newHP, maxHP, crackId, newStage, System.currentTimeMillis()));
+        if (existing == null || newStage != existing.lastCrackStage()) {
+            sendCrackProgress(serverLevel, pos, crackId, newStage);
+        }
         return Optional.of(newHP);
     }
 
     /**
-     * 获取方块最大 HP，优先采用覆盖项，否则基于硬度公式。
+     * 获取方块最大 HP，优先采用覆盖项，否则基于硬度公式（按 Block 实例缓存）。
      */
     public static float getMaxHP(BlockState state) {
         compileIfNeeded();
-        String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
-
-        for (HPOverride override : hpOverrides) {
-            if (override.pattern().matcher(id).matches()) {
-                return override.hp();
+        return maxHpCache.computeIfAbsent(state.getBlock(), b -> {
+            if (!hpOverrides.isEmpty()) {
+                String id = getBlockIdString(state);
+                for (HPOverride override : hpOverrides) {
+                    if (override.pattern().matcher(id).matches()) {
+                        return override.hp();
+                    }
+                }
             }
-        }
 
-        float hardness = state.getBlock().defaultDestroyTime();
-        float multiplier = BlockHPConfig.HARDNESS_MULTIPLIER.get().floatValue();
-        float minHP = BlockHPConfig.MIN_BLOCK_HP.get().floatValue();
-        float computed = hardness * multiplier;
-        if (!Float.isFinite(computed) || computed < minHP) {
-            return minHP;
-        }
-        return computed;
+            float hardness = b.defaultDestroyTime();
+            float multiplier = BlockHPConfig.HARDNESS_MULTIPLIER.get().floatValue();
+            float minHP = BlockHPConfig.MIN_BLOCK_HP.get().floatValue();
+            float computed = hardness * multiplier;
+            if (!Float.isFinite(computed) || computed < minHP) {
+                return minHP;
+            }
+            return computed;
+        });
     }
 
     public static float getCurrentHP(Level level, BlockPos pos, BlockState state) {
@@ -223,6 +253,8 @@ public class BlockHPManager {
      * 支持通过配置文件或 /gamerule blockDurabilityHealSeconds 动态调整。
      */
     public static void tick(ServerLevel level) {
+        if (damagedBlocks.isEmpty()) return;
+
         int timeoutSeconds = BlockHPConfig.HEAL_TIMEOUT_SECONDS.get();
         if (level.getGameRules() != null) {
             int ruleVal = level.getGameRules().getInt(BlockDurability.RULE_BLOCK_HEAL_SECONDS);
@@ -260,6 +292,7 @@ public class BlockHPManager {
      * 区块卸载时清理对应的裂纹缓存，防止内存泄漏。
      */
     public static void onChunkUnload(ServerLevel level, ChunkPos chunkPos) {
+        if (damagedBlocks.isEmpty()) return;
         damagedBlocks.entrySet().removeIf(entry -> {
             if (!entry.getKey().dimension().equals(level.dimension())) return false;
             BlockPos p = entry.getKey().pos();
@@ -280,11 +313,13 @@ public class BlockHPManager {
         return nextCrackId++;
     }
 
-    private static void sendCrackProgress(ServerLevel level, BlockPos pos, int crackId,
-                                           float currentHP, float maxHP) {
-        if (maxHP <= 0f) return;
+    private static int computeCrackStage(float currentHP, float maxHP) {
+        if (maxHP <= 0f) return 0;
         float ratio = 1f - (currentHP / maxHP);
-        int progress = Math.clamp((int) (ratio * 10), 0, 9);
+        return Math.clamp((int) (ratio * 10), 0, 9);
+    }
+
+    private static void sendCrackProgress(ServerLevel level, BlockPos pos, int crackId, int progress) {
         for (ServerPlayer player : level.players()) {
             if (player.distanceToSqr(pos.getX(), pos.getY(), pos.getZ()) < 1024) {
                 player.connection.send(
@@ -341,6 +376,11 @@ public class BlockHPManager {
 
     private static synchronized void compileIfNeeded() {
         if (compiled) return;
+
+        breakableCache.clear();
+        ricochetCache.clear();
+        maxHpCache.clear();
+        hpOverrideCache.clear();
 
         breakAllBlocks = compileWhitelistEntries(BlockHPConfig.BLOCK_WHITELIST.get(), tagWhitelist, nameWhitelistPatterns, "block whitelist");
         ricochetAllBlocks = compileWhitelistEntries(BlockHPConfig.RICOCHET_WHITELIST.get(), ricochetTagWhitelist, ricochetNameWhitelistPatterns, "ricochet whitelist");
