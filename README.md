@@ -29,8 +29,8 @@
       <p align="center">开炮！</p>
     </td>
     <td width="50%" align="center">
-      <img src="assets/block-durability-rpg.gif" alt="RPG 爆炸破坏演示" width="100%">
-      <p align="center">R P G</p>
+      <img src="assets/block-durability-penetration-wallbang.gif" alt="隔墙穿透命中目标演示" width="100%">
+      <p align="center">隔墙穿透打村民</p>
     </td>
   </tr>
   <tr>
@@ -39,8 +39,8 @@
       <p align="center">《爆炸喷》</p>
     </td>
     <td width="50%" align="center">
-      <img src="assets/block-durability-3x3x3-high-explosive.gif" alt="3x3x3 高爆弹破坏演示" width="100%">
-      <p align="center">3x3x3 高爆弹炸黑曜石</p>
+      <img src="assets/block-durability-ricochet-cauldron.gif" alt="炼药锅跳弹火花演示" width="100%">
+      <p align="center">炼药锅跳弹</p>
     </td>
   </tr>
 </table>
@@ -53,9 +53,9 @@
 从 `v2.2.0` 起，管理中心全面升级为 **4 分区标签页**（破坏白名单 / 跳弹白名单 / 核心与穿透 / 跳弹·爆炸·特效），游戏内按 **`;` 键**（可在原版按键设置中自定义）或输入 `/bd config` 即可呼出：
 
 <p align="center">
-  <img src="assets/blockdurability_config_gui.jpg" alt="Block Durability 可视化管理中心界面" width="760">
+  <img src="assets/blockdurability_v2.2_gui_4tabs.png" alt="Block Durability 4 标签页可视化管理中心界面" width="760">
   <br>
-  <i>（游戏内原生可视化管理面板：支持手持/目视方块捕获、Tag 分类选择器、一键全方块模式与即时自动落盘）</i>
+  <i>（游戏内 4 标签页可视化管理面板：支持手持/目视方块捕获、Tag 分类选择器、一键全方块模式与即时自动落盘）</i>
 </p>
 - ✋ **一键添加手持 / 目视方块**：主手拿着或准星对准任意方块，点一下直接加入破坏或跳弹白名单并即时落盘！
 - 🔍 **方块 & 分类 Tag 双模式选择器**：弹窗内置「单个方块」与「方块分类 Tag（如 `tag:minecraft:planks`）」双标签检索，显示 3D 图标与 Tag 包含方块数。
